@@ -6,12 +6,21 @@ if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
 fi
 echo $$ > "$PID_FILE"
 
+# ================= НАСТРОЙКИ =================
 LOCATIONS="london manchester helsinki warsaw prague amsterdam frankfurt berlin vienna stockholm tallinn riga vilnius zurich paris"
 PREFERRED_COUNT=1
 FAILBACK_INTERVAL=900
 CHECK_INTERVAL=60
-CHECK_URLS="https://cloudflare.com https://gstatic.com http://apple.com"
+CHECK_URLS="https://cp.cloudflare.com/generate_204 https://www.gstatic.com/generate_204 http://captive.apple.com/hotspot-detect.html"
 LOG_FILE="/var/log/agvpn-manager.log"
+
+STATE_DIR="/root/.local/share/adguardvpn-cli"
+FLAG_FILE="$STATE_DIR/.agvpn_auto_enabled"
+MANUAL_FILE="$STATE_DIR/.agvpn_manual_loc"
+REAL_CLI="/opt/adguardvpn_cli/adguardvpn-cli"
+# =============================================
+
+mkdir -p "$STATE_DIR"
 
 log_msg() {
     msg="[$(date '+%Y-%m-%d %H:%M:%S')] $1"
@@ -22,27 +31,21 @@ log_msg() {
     fi
 }
 
-find_cli() {
-    for p in "$(command -v adguardvpn-cli 2>/dev/null)" /opt/adguardvpn_cli/adguardvpn-cli /usr/local/bin/adguardvpn-cli /usr/bin/adguardvpn-cli; do
-        if [ -n "$p" ] && [ -x "$p" ]; then
-            echo "$p"
-            return 0
-        fi
-    done
-    return 1
-}
-
-CLI="$(find_cli)"
-[ -z "$CLI" ] && { log_msg "ERROR: adguardvpn-cli not found"; exit 1; }
+[ ! -x "$REAL_CLI" ] && { log_msg "ERROR: $REAL_CLI not found"; exit 1; }
 
 kill_cli() {
     command -v killall >/dev/null 2>&1 && killall -9 adguardvpn-cli 2>/dev/null
-    command -v pkill >/dev/null 2>&1 && pkill -9 -f adguardvpn-cli 2>/dev/null
-    rm -f /root/.local/share/adguardvpn-cli/*.pid 2>/dev/null
+    command -v pkill >/dev/null 2>&1 && pkill -9 -f "/opt/adguardvpn_cli/adguardvpn-cli" 2>/dev/null
+    if command -v pidof >/dev/null 2>&1; then
+        for pid in $(pidof adguardvpn-cli 2>/dev/null); do
+            kill -9 "$pid" 2>/dev/null
+        done
+    fi
+    rm -f "$STATE_DIR"/*.pid 2>/dev/null
 }
 
 get_vpn_curl_arg() {
-    cfg="$($CLI config show 2>/dev/null)"
+    cfg="$($REAL_CLI config show 2>/dev/null)"
     mode="$(echo "$cfg" | awk -F': ' '/Mode:/ {print tolower($2)}' | tr -d ' \r')"
     if [ "$mode" = "socks" ]; then
         host="$(echo "$cfg" | awk -F': ' '/SOCKS host:/ {print $2}' | tr -d ' \r')"
@@ -72,7 +75,7 @@ check_conn() {
 }
 
 get_current_loc() {
-    $CLI status 2>/dev/null | sed -n 's/.*Connected to \(.*\) in .*/\1/p' | tr 'A-Z' 'a-z'
+    $REAL_CLI status 2>/dev/null | sed -n 's/.*Connected to \(.*\) in .*/\1/p' | tr 'A-Z' 'a-z'
 }
 
 is_preferred_loc() {
@@ -87,56 +90,86 @@ is_preferred_loc() {
     return 1
 }
 
-last_auto_loc=""
-manual_logged=0
-
 connect_best() {
+    [ ! -f "$FLAG_FILE" ] && return 0
     check_conn "" || { log_msg "No base internet, waiting..."; return 1; }
     vpn_arg="$(get_vpn_curl_arg)"
-    for loc in $LOCATIONS; do
+
+    m_loc=""
+    search_list="$LOCATIONS"
+    if [ -f "$MANUAL_FILE" ]; then
+        m_loc="$(cat "$MANUAL_FILE" 2>/dev/null | tr -d ' \r\n')"
+        [ -n "$m_loc" ] && search_list="$m_loc $LOCATIONS"
+    fi
+
+    for loc in $search_list; do
+        [ ! -f "$FLAG_FILE" ] && return 0
         kill_cli
-        if $CLI connect -l "$loc" >/dev/null 2>&1; then
+        if $REAL_CLI connect -l "$loc" >/dev/null 2>&1; then
             sleep 3
             if check_conn "$vpn_arg"; then
-                last_auto_loc="$loc"
-                manual_logged=0
-                log_msg "Connected and verified: $loc ($vpn_arg)"
+                if [ -n "$m_loc" ] && [ "$loc" != "$m_loc" ]; then
+                    rm -f "$MANUAL_FILE"
+                    manual_logged=0
+                    log_msg "Manual location ($m_loc) unavailable; switched to $loc ($vpn_arg), resuming normal failback"
+                else
+                    log_msg "Connected and verified: $loc ($vpn_arg)"
+                fi
                 return 0
             fi
         fi
     done
+
+    [ ! -f "$FLAG_FILE" ] && return 0
     kill_cli
-    if $CLI connect >/dev/null 2>&1; then
+    if $REAL_CLI connect >/dev/null 2>&1; then
         sleep 3
         if check_conn "$vpn_arg"; then
-            cur="$(get_current_loc)"
-            last_auto_loc="$cur"
+            rm -f "$MANUAL_FILE"
             manual_logged=0
+            cur="$(get_current_loc)"
             log_msg "Fallback to auto location: ${cur:-unknown} ($vpn_arg)"
             return 0
         fi
     fi
-    log_msg "All connection attempts failed"
+    log_msg "All connection attempts failed, will retry"
     return 1
 }
 
-log_msg "Manager v3 started (CLI: $CLI, mode: $(get_vpn_curl_arg))"
+log_msg "Manager v5 started (mode: $(get_vpn_curl_arg))"
 fails=0
 fallback_timer=0
+paused_logged=0
+manual_logged=0
 
 while true; do
+    if [ ! -f "$FLAG_FILE" ]; then
+        if [ "$paused_logged" -eq 0 ]; then
+            log_msg "Auto-reconnect is paused (waiting for 'adguardvpn-cli connect')"
+            paused_logged=1
+        fi
+        fails=0
+        fallback_timer=0
+        manual_logged=0
+        sleep 5
+        continue
+    fi
+
+    paused_logged=0
     vpn_arg="$(get_vpn_curl_arg)"
+
     if check_conn "$vpn_arg"; then
         fails=0
         cur_loc="$(get_current_loc)"
+
         if is_preferred_loc "$cur_loc"; then
-            last_auto_loc=""
+            rm -f "$MANUAL_FILE"
             manual_logged=0
             fallback_timer=0
-        elif [ -n "$last_auto_loc" ] && [ "$cur_loc" != "$last_auto_loc" ]; then
+        elif [ -f "$MANUAL_FILE" ]; then
             fallback_timer=0
             if [ "$manual_logged" -eq 0 ]; then
-                log_msg "Manual location detected ($cur_loc), pausing failback timer"
+                log_msg "Manual location active ($cur_loc), failback timer paused"
                 manual_logged=1
             fi
         else
@@ -147,19 +180,25 @@ while true; do
                 fallback_timer=0
             fi
         fi
-        sleep "$CHECK_INTERVAL"
+
+        w=0
+        while [ "$w" -lt "$CHECK_INTERVAL" ] && [ -f "$FLAG_FILE" ]; do
+            sleep 5
+            w=$((w + 5))
+        done
     else
         fails=$((fails + 1))
         if [ "$fails" -ge 3 ]; then
             log_msg "VPN unresponsive (3 checks failed via $vpn_arg), reconnecting..."
-            last_auto_loc=""
-            manual_logged=0
             connect_best
             fails=0
             fallback_timer=0
-            sleep "$CHECK_INTERVAL"
         else
-            sleep 10
+            w=0
+            while [ "$w" -lt 10 ] && [ -f "$FLAG_FILE" ]; do
+                sleep 5
+                w=$((w + 5))
+            done
         fi
     fi
 done
