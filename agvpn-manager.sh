@@ -1,13 +1,22 @@
 #!/bin/sh
 
+# Защита от двойного запуска с проверкой коллизии PID после рестарта контейнера
 PID_FILE="/var/run/agvpn-manager.pid"
-if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
-    exit 0
+if [ -f "$PID_FILE" ]; then
+    old_pid="$(cat "$PID_FILE" 2>/dev/null | tr -dc '0-9')"
+    if [ -n "$old_pid" ] && [ "$old_pid" != "$$" ] && kill -0 "$old_pid" 2>/dev/null; then
+        if [ ! -r "/proc/$old_pid/cmdline" ] || tr '\0' ' ' < "/proc/$old_pid/cmdline" 2>/dev/null | grep -q "agvpn-manager\.sh"; then
+            exit 0
+        fi
+    fi
+    rm -f "$PID_FILE" 2>/dev/null
 fi
 echo $$ > "$PID_FILE"
+trap '[ "$(cat "$PID_FILE" 2>/dev/null)" = "$$" ] && rm -f "$PID_FILE" 2>/dev/null; exit 0' INT TERM
 
 # ================= НАСТРОЙКИ (можно переопределить через ENV) =================
 LOCATIONS="${LOCATIONS:-london manchester helsinki warsaw prague amsterdam frankfurt berlin vienna stockholm tallinn riga vilnius zurich paris}"
+LOCATIONS="$(echo "$LOCATIONS" | tr -d "\"'")"
 PREFERRED_COUNT="${PREFERRED_COUNT:-1}"
 FAILBACK_INTERVAL="${FAILBACK_INTERVAL:-900}"
 FAILBACK_MAX_INTERVAL="${FAILBACK_MAX_INTERVAL:-3600}"
@@ -25,9 +34,14 @@ REAL_CLI="/opt/adguardvpn_cli/adguardvpn-cli"
 # ==============================================================================
 
 mkdir -p "$STATE_DIR"
+ESC="$(printf '\033')"
 
 IS_CONTAINER=0
 [ -f /.dockerenv ] || [ -f /usr/local/bin/entrypoint.sh ] && IS_CONTAINER=1
+
+strip_ansi() {
+    sed "s/${ESC}\[[0-9;]*[a-zA-Z]//g" | tr -d '\r'
+}
 
 log_msg() {
     msg="[$(date '+%Y-%m-%d %H:%M:%S')] $1"
@@ -87,16 +101,16 @@ kill_cli() {
 }
 
 get_vpn_curl_arg() {
-    cfg="$($REAL_CLI config show 2>/dev/null)"
-    mode="$(echo "$cfg" | awk -F': ' '/Mode:/ {print tolower($2)}' | tr -d ' \r')"
+    cfg="$($REAL_CLI config show 2>/dev/null | strip_ansi)"
+    mode="$(echo "$cfg" | awk -F': ' '/Mode:/ {print tolower($2)}' | tr -d ' ')"
     if [ "$mode" = "socks" ]; then
-        host="$(echo "$cfg" | awk -F': ' '/SOCKS host:/ {print $2}' | tr -d ' \r')"
-        port="$(echo "$cfg" | awk -F': ' '/SOCKS port:/ {print $2}' | tr -d ' \r')"
+        host="$(echo "$cfg" | awk -F': ' '/SOCKS host:/ {print $2}' | tr -d ' ')"
+        port="$(echo "$cfg" | awk -F': ' '/SOCKS port:/ {print $2}' | tr -d ' ')"
         [ -z "$host" ] || [ "$host" = "0.0.0.0" ] && host="127.0.0.1"
         [ -z "$port" ] && port="1080"
         echo "--socks5-hostname ${host}:${port}"
     else
-        tun_if="$(echo "$cfg" | awk -F': ' '/TUN interface name:/ {print $2}' | tr -d ' \r')"
+        tun_if="$(echo "$cfg" | awk -F': ' '/TUN interface name:/ {print $2}' | tr -d ' ')"
         [ -z "$tun_if" ] || [ "$tun_if" = "not set" ] || [ "$tun_if" = "notset" ] && tun_if="tun0"
         echo "--interface ${tun_if}"
     fi
@@ -117,7 +131,7 @@ check_conn() {
 }
 
 get_current_loc() {
-    $REAL_CLI status 2>/dev/null | sed -n 's/.*Connected to \(.*\) in .*/\1/p' | tr 'A-Z' 'a-z'
+    $REAL_CLI status 2>/dev/null | strip_ansi | sed -n 's/.*Connected to \(.*\) in .*/\1/p' | tr 'A-Z' 'a-z' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
 }
 
 is_preferred_loc() {
@@ -180,7 +194,7 @@ connect_best() {
     return 1
 }
 
-log_msg "Manager v6 started (mode: $(get_vpn_curl_arg), timeout: ${TIMEOUT_STYLE}/${CONNECT_TIMEOUT}s, preferred: ${PREFERRED_COUNT})"
+log_msg "Manager v6.1 started (mode: $(get_vpn_curl_arg), timeout: ${TIMEOUT_STYLE}/${CONNECT_TIMEOUT}s, preferred: ${PREFERRED_COUNT})"
 fails=0
 fallback_timer=0
 cur_failback_interval="$FAILBACK_INTERVAL"
