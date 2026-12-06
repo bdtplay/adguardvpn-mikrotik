@@ -29,6 +29,8 @@ if [ ! -f /root/.vpn-initialized ]; then
     touch /root/.vpn-initialized
 fi
 
+# Удаляем возможный старый PID-файл, оставшийся на диске после рестарта контейнера
+rm -f /var/run/agvpn-manager.pid 2>/dev/null
 /usr/local/bin/agvpn-manager.sh >/dev/null 2>&1 &
 
 tail -f /dev/null
