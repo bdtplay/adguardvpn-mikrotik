@@ -1,6 +1,14 @@
 FROM alpine:latest
 
-ENV USER=root
+ENV USER=root \
+    LOCATIONS="london manchester helsinki warsaw prague amsterdam frankfurt berlin vienna stockholm tallinn riga vilnius zurich paris" \
+    PREFERRED_COUNT=1 \
+    FAILBACK_INTERVAL=900 \
+    FAILBACK_MAX_INTERVAL=3600 \
+    CHECK_INTERVAL=60 \
+    FAIL_COOLDOWN=180 \
+    CONNECT_TIMEOUT=35 \
+    LOG_TO_STDOUT=1
 
 RUN apk add --no-cache curl tar iproute2 ca-certificates bash gcompat libstdc++ && \
     mkdir -p /opt/adguardvpn_cli /root/.local/share/adguardvpn-cli && \
@@ -25,6 +33,16 @@ case "$1" in
         rm -f "$MANUAL_FILE"
         prev=""
         for arg in "$@"; do
+            case "$arg" in
+                -l=*)
+                    echo "${arg#-l=}" | tr 'A-Z' 'a-z' > "$MANUAL_FILE"
+                    break
+                    ;;
+                --location=*)
+                    echo "${arg#--location=}" | tr 'A-Z' 'a-z' > "$MANUAL_FILE"
+                    break
+                    ;;
+            esac
             if [ "$prev" = "-l" ] || [ "$prev" = "--location" ]; then
                 echo "$arg" | tr 'A-Z' 'a-z' > "$MANUAL_FILE"
                 break
