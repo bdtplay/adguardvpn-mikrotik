@@ -3,6 +3,9 @@ name: Build ARM64 AdGuard VPN Image
 on:
   push:
     branches: [ "main", "master" ]
+  schedule:
+    # Автоматическая пересборка 1-го числа каждого месяца в 03:00 UTC
+    - cron: '0 3 1 * *'
   workflow_dispatch:
 
 jobs:
@@ -35,4 +38,5 @@ jobs:
           context: .
           platforms: linux/arm64
           push: true
+          no-cache: ${{ github.event_name == 'schedule' }}
           tags: ghcr.io/${{ github.repository_owner }}/adguardvpn-cli:latest
