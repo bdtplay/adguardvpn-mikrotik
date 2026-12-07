@@ -40,3 +40,15 @@ jobs:
           push: true
           no-cache: ${{ github.event_name == 'schedule' }}
           tags: ghcr.io/${{ github.repository_owner }}/adguardvpn-cli:latest
+
+      - name: Export ARM64 image to .tar
+        run: |
+          docker pull --platform linux/arm64 ghcr.io/${{ github.repository_owner }}/adguardvpn-cli:latest
+          docker save ghcr.io/${{ github.repository_owner }}/adguardvpn-cli:latest -o adguardvpn-arm64.tar
+
+      - name: Upload .tar artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: adguardvpn-arm64-tar
+          path: adguardvpn-arm64.tar
+          retention-days: 30
