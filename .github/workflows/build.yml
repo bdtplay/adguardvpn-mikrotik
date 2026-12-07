@@ -52,3 +52,4 @@ jobs:
           name: adguardvpn-arm64-tar
           path: adguardvpn-arm64.tar
           retention-days: 30
+
