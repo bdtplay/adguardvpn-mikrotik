@@ -148,6 +148,8 @@ is_preferred_loc() {
 
 connect_best() {
     [ ! -f "$FLAG_FILE" ] && return 0
+    kill_cli
+    sleep 1
     check_conn "" || { log_msg "No base internet, waiting ${FAIL_COOLDOWN}s..."; return 1; }
     vpn_arg="$(get_vpn_curl_arg)"
 
