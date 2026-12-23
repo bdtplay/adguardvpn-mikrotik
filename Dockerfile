@@ -1,6 +1,8 @@
 FROM alpine:latest
 
 ENV USER=root \
+    HOME=/root \
+    TZ=Europe/Moscow \
     LOCATIONS="london manchester helsinki warsaw prague amsterdam frankfurt berlin vienna stockholm tallinn riga vilnius zurich paris" \
     PREFERRED_COUNT=1 \
     FAILBACK_INTERVAL=900 \
@@ -10,7 +12,7 @@ ENV USER=root \
     CONNECT_TIMEOUT=35 \
     LOG_TO_STDOUT=1
 
-RUN apk add --no-cache curl tar iproute2 ca-certificates bash gcompat libstdc++ && \
+RUN apk add --no-cache curl tar iproute2 ca-certificates bash gcompat libstdc++ tzdata && \
     mkdir -p /opt/adguardvpn_cli /root/.local/share/adguardvpn-cli && \
     curl -fsSL https://raw.githubusercontent.com/AdguardTeam/AdGuardVPNCLI/master/scripts/release/install.sh | sh -s -- -v -a y && \
     rm -f /usr/local/bin/adguardvpn-cli
