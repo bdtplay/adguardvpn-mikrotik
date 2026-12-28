@@ -8,14 +8,15 @@
 ## Возможности менеджера
 
 * **Поддержка TUN и SOCKS5:** автоматически определяет режим из `adguardvpn-cli config show` и проверяет реальный трафик через интерфейс (`--interface tun0` / `agvpn0`) или локальный прокси (`--socks5-hostname 127.0.0.1:<порт>`).
-* **Контроль связи без ложных срабатываний:** раз в минуту проверяет доступность 3 независимых эндпоинтов (Cloudflare, Google, Apple). Переподключение запускается после 3 сбоев подряд с шагом 10 секунд.
-* **Приоритетный перебор и адаптивный возврат (Failback):** при обрыве перебирает список европейских локаций (начиная с `london`). Если основной сервер недоступен, интервал проверки возврата удваивается (`15 → 30 → 60` минут) и сбрасывается после восстановления приоритетной локации.
+* **Контроль связи без ложных срабатываний:** раз в минуту проверяет доступность независимых эндпоинтов (`gstatic.com` и `captive.apple.com`) с флагом `curl -sf` (ответы `403`/`502`/`503` считаются сбоем). Переподключение запускается после 3 сбоев подряд с шагом 10 секунд.
+* **Приоритетный перебор и адаптивный возврат (Failback):** при обрыве перебирает список европейских локаций (начиная с `london`, без дублей). Если основной сервер недоступен, интервал проверки возврата удваивается (`15 → 30 → 60` минут) и сбрасывается после восстановления приоритетной локации.
 * **Умная CLI-обёртка (`/usr/local/bin/adguardvpn-cli`):**
   * `adguardvpn-cli connect` включает автовосстановление (флаг `.agvpn_auto_enabled`).
   * `adguardvpn-cli connect -l <город>` (поддерживаются `-l warsaw`, `-l=warsaw`, `--location=warsaw`) фиксирует выбранный вручную город и ставит failback на паузу, пока сервер доступен.
   * `adguardvpn-cli disconnect` удаляет флаг и ставит автопереподключение на паузу до следующего `connect`.
-* **Защита от зависаний:** перед переподключением зависший процесс клиента принудительно сбрасывается, каждая попытка подключения ограничена таймаутом (`CONNECT_TIMEOUT=35s`), а при отсутствии базового интернета выдерживается пауза (`FAIL_COOLDOWN=180s`).
-* **Логирование:** самоочищающийся лог `/var/log/agvpn-manager.log` (до 1000 строк) и дублирование в `/proc/1/fd/1` с префиксом `[agvpn-manager]` для журнала MikroTik при `logging=yes`.
+* **Защита от зависаний:** перед проверкой базового интернета и перед каждым переподключением зависший процесс клиента принудительно сбрасывается (`kill_cli`), каждая попытка ограничена таймаутом (`CONNECT_TIMEOUT=35s`), а при отсутствии базового интернета выдерживается пауза (`FAIL_COOLDOWN=180s`).
+* **Корректный часовой пояс:** в `entrypoint.sh` добавлена защита от `TZ=manual` со стороны RouterOS — при таком значении автоматически выставляется `Europe/Moscow`.
+* **Логирование и контроль размера:** самоочищающийся лог `/var/log/agvpn-manager.log` (до 1000 строк), автоматическое удаление ротированных `app.log*`/`tunnel.log*` и обнуление активных логов клиента при превышении `10 МБ` (`CLIENT_LOG_MAX_BYTES`), а также дублирование в `/proc/1/fd/1` с префиксом `[agvpn-manager]` для журнала MikroTik при `logging=yes`.
 * **Автосборка:** GitHub Actions пересобирает образ 1-го числа каждого месяца в 03:00 UTC (`no-cache: true`), подтягивая свежие версии `adguardvpn-cli` и патчи Alpine.
 
 ---
@@ -65,7 +66,7 @@ adguardvpn-cli connect -l london
 
 | Переменная | Значение по умолчанию | Описание |
 | :--- | :--- | :--- |
-| `TZ` | `Europe/Moscow` | Часовой пояс контейнера (в образе установлен `tzdata`) |
+| `TZ` | `Europe/Moscow` | Часовой пояс контейнера (в образе установлен `tzdata`; `TZ=manual` от RouterOS автоматически заменяется на `Europe/Moscow`) |
 | `HOME` | `/root` | Домашняя директория (необходима для корректной работы `adguardvpn-cli update`) |
 | `LOCATIONS` | `london manchester helsinki ... paris` | Список локаций по убыванию приоритета |
 | `PREFERRED_COUNT` | `1` | Сколько первых городов из `LOCATIONS` считать основными |
@@ -74,7 +75,8 @@ adguardvpn-cli connect -l london
 | `CHECK_INTERVAL` | `60` | Интервал штатной проверки связи (сек) |
 | `FAIL_COOLDOWN` | `180` | Пауза при недоступности всех серверов или базового интернета (сек) |
 | `CONNECT_TIMEOUT` | `35` | Таймаут одной попытки `adguardvpn-cli connect` (сек) |
-| `CHECK_URLS` | `Cloudflare / Google / Apple` | Контрольные URL для проверки трафика |
+| `CHECK_URLS` | `gstatic.com` + `apple.com` | Контрольные URL для проверки трафика (`curl -sf -m 5`) |
+| `CLIENT_LOG_MAX_BYTES` | `10485760` | Порог обнуления `app.log` / `tunnel.log` (10 МБ) |
 | `LOG_TO_STDOUT` | `1` (образ) / `auto` (скрипт) | Вывод логов в `/proc/1/fd/1` для журнала RouterOS (`1`/`0`/`auto`) |
 
 Пример настройки через RouterOS:
@@ -104,8 +106,41 @@ adguardvpn-cli connect -l london
 
 ### Сводная проверка состояния
 ```sh
-ps | grep -iE "agvpn-manager|adguardvpn-cli"; echo "--- STATUS ---"; adguardvpn-cli status; echo "--- TUN0 ---"; ip -brief a show tun0; echo "--- FLAGS ---"; ls -la /root/.local/share/adguardvpn-cli/.agvpn_* 2>/dev/null; echo "--- CURL ---"; curl --interface tun0 -sI -m 5 https://cp.cloudflare.com/generate_204 | head -n 1; echo "--- LOG ---"; tail -n 10 /var/log/agvpn-manager.log
+date; \
+echo "--- PROCESSES ---"; ps | grep -iE "agvpn-manager|adguardvpn-cli" | grep -v grep; \
+echo "--- STATUS ---"; adguardvpn-cli status; \
+echo "--- TUN0 ---"; ip -brief a show tun0 2>/dev/null; \
+echo "--- FLAGS ---"; ls -la /root/.local/share/adguardvpn-cli/.agvpn_* 2>/dev/null; \
+echo "--- CHECK (BASE / TUN0) ---"; \
+echo -n "BASE: "; curl -sS -o /dev/null -m 5 -w "HTTP %{http_code}, %{time_total}s\n" https://www.gstatic.com/generate_204 2>&1; \
+echo -n "TUN0: "; curl --interface tun0 -sS -o /dev/null -m 5 -w "HTTP %{http_code}, %{time_total}s\n" https://www.gstatic.com/generate_204 2>&1; \
+echo "--- LOG (last 15) ---"; tail -n 15 /var/log/agvpn-manager.log
 ```
+
+### Как читать вывод логов (`/var/log/agvpn-manager.log`)
+
+| Строка в логе | Статус | На что обратить внимание |
+| :--- | :--- | :--- |
+| `Manager v6.1 started (...)` | Норма | Менеджер запустился, видны режим (`--interface tun0`) и таймаут |
+| `Connected and verified: london (--interface tun0)` | Норма | Основная локация подключена и прошла проверку `curl` |
+| `Manual location active (...), failback timer paused` | Норма | Выбрана локация вручную (`connect -l`), автовозврат на паузе |
+| `On fallback (warsaw), checking primary...` | Внимание | Туннель на резервной локации, скрипт пробует вернуться на основную |
+| `Primary still unavailable, next failback check in ...s` | Внимание | Основная локация пока не отвечает — интервал проверки увеличен |
+| `Auto-reconnect is paused` | Внимание | Нет файла `.agvpn_auto_enabled` (был вызван `disconnect`). Включить обратно: `adguardvpn-cli connect` |
+| `VPN unresponsive (3 checks failed ...), reconnecting...` | Требует внимания | 3 проверки подряд не прошли — менеджер сам перезапускает подключение |
+| `No base internet, waiting 180s...` | Проблема сети | Нет ответа даже без `--interface tun0` (обрыв провайдера или DNS на роутере) |
+| `All connection attempts failed, cooling down for 180s` | Проблема сервиса | Базовый интернет есть, но ни одна локация не подключилась — пауза 3 мин |
+
+### На что обратить внимание по времени и памяти
+
+* **Часовой пояс:** `date` и новые строки в логе должны показывать `MSK`. Если видите `UTC`, проверьте `env | grep TZ` (на старых образах `TZ=manual` от RouterOS перекрывал `/etc/localtime`).
+* **Потребление ОЗУ контейнера:** рост в статистике RouterOS с ~10 МБ до 100–150 МБ чаще всего связан с файловым кэшем (`file`), а не с утечкой процесса. Проверить можно так:
+  ```sh
+  for p in $(pidof adguardvpn-cli); do grep -E 'VmRSS|VmSize' /proc/$p/status; done
+  grep -E '^(anon|file) ' /sys/fs/cgroup/memory.stat 2>/dev/null
+  ls -lh /root/.local/share/adguardvpn-cli/*.log* 2>/dev/null
+  ```
+  Если `VmRSS` и `anon` держатся в районе ~10–30 МБ, а основной объём в `file` — это безопасный кэш, который ядро сбросит при нехватке памяти.
 
 ### Тест аварийного восстановления
 Принудительное завершение процесса имитирует обрыв без удаления флага `.agvpn_auto_enabled`:
@@ -122,6 +157,6 @@ kill -9 $(pidof adguardvpn-cli); tail -f /var/log/agvpn-manager.log
 ├── .github/workflows/build.yml  # Автосборка linux/arm64 (push, вручную и 1-го числа месяца) + экспорт .tar
 ├── Dockerfile                   # Образ Alpine + tzdata + adguardvpn-cli + CLI-обёртка + ENV
 ├── agvpn-manager.sh             # Менеджер отказоустойчивости v6.1
-├── entrypoint.sh                # Настройка маршрутизации (ip rule / ip_forward) и запуск менеджера
+├── entrypoint.sh                # Настройка маршрутизации (ip rule / ip_forward), TZ и запуск менеджера
 └── README.md                    # Документация
 ```
