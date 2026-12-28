@@ -23,9 +23,10 @@ FAILBACK_MAX_INTERVAL="${FAILBACK_MAX_INTERVAL:-3600}"
 CHECK_INTERVAL="${CHECK_INTERVAL:-60}"
 FAIL_COOLDOWN="${FAIL_COOLDOWN:-180}"
 CONNECT_TIMEOUT="${CONNECT_TIMEOUT:-35}"
-CHECK_URLS="${CHECK_URLS:-https://cp.cloudflare.com/generate_204 https://www.gstatic.com/generate_204 http://captive.apple.com/hotspot-detect.html}"
+CHECK_URLS="${CHECK_URLS:-https://www.gstatic.com/generate_204 http://captive.apple.com/hotspot-detect.html}"
 LOG_FILE="${LOG_FILE:-/var/log/agvpn-manager.log}"
 LOG_TO_STDOUT="${LOG_TO_STDOUT:-auto}"
+CLIENT_LOG_MAX_BYTES="${CLIENT_LOG_MAX_BYTES:-10485760}"
 
 STATE_DIR="/root/.local/share/adguardvpn-cli"
 FLAG_FILE="$STATE_DIR/.agvpn_auto_enabled"
@@ -41,6 +42,17 @@ IS_CONTAINER=0
 
 strip_ansi() {
     sed "s/${ESC}\[[0-9;]*[a-zA-Z]//g" | tr -d '\r'
+}
+
+cleanup_client_logs() {
+    rm -f "$STATE_DIR"/app.log.* "$STATE_DIR"/tunnel.log.* 2>/dev/null || true
+    for f in "$STATE_DIR/app.log" "$STATE_DIR/tunnel.log"; do
+        [ -f "$f" ] || continue
+        sz="$(wc -c < "$f" 2>/dev/null || echo 0)"
+        if [ "$sz" -gt "$CLIENT_LOG_MAX_BYTES" ]; then
+            : > "$f" 2>/dev/null || true
+        fi
+    done
 }
 
 log_msg() {
@@ -125,7 +137,7 @@ check_conn() {
             ;;
     esac
     for url in $CHECK_URLS; do
-        curl $arg -s -m 5 "$url" >/dev/null 2>&1 && return 0
+        curl $arg -sf -m 5 "$url" >/dev/null 2>&1 && return 0
     done
     return 1
 }
@@ -146,6 +158,19 @@ is_preferred_loc() {
     return 1
 }
 
+build_search_list() {
+    m_loc="$1"
+    if [ -z "$m_loc" ]; then
+        echo "$LOCATIONS"
+        return 0
+    fi
+    out="$m_loc"
+    for loc in $LOCATIONS; do
+        [ "$loc" != "$m_loc" ] && out="$out $loc"
+    done
+    echo "$out"
+}
+
 connect_best() {
     [ ! -f "$FLAG_FILE" ] && return 0
     kill_cli
@@ -154,11 +179,10 @@ connect_best() {
     vpn_arg="$(get_vpn_curl_arg)"
 
     m_loc=""
-    search_list="$LOCATIONS"
     if [ -f "$MANUAL_FILE" ]; then
-        m_loc="$(cat "$MANUAL_FILE" 2>/dev/null | tr -d ' \r\n')"
-        [ -n "$m_loc" ] && search_list="$m_loc $LOCATIONS"
+        m_loc="$(cat "$MANUAL_FILE" 2>/dev/null | tr -d ' \r\n' | tr 'A-Z' 'a-z')"
     fi
+    search_list="$(build_search_list "$m_loc")"
 
     for loc in $search_list; do
         [ ! -f "$FLAG_FILE" ] && return 0
@@ -196,6 +220,7 @@ connect_best() {
     return 1
 }
 
+cleanup_client_logs
 log_msg "Manager v6.1 started (mode: $(get_vpn_curl_arg), timeout: ${TIMEOUT_STYLE}/${CONNECT_TIMEOUT}s, preferred: ${PREFERRED_COUNT})"
 fails=0
 fallback_timer=0
@@ -218,6 +243,7 @@ while true; do
     fi
 
     paused_logged=0
+    cleanup_client_logs
     vpn_arg="$(get_vpn_curl_arg)"
 
     if check_conn "$vpn_arg"; then
@@ -241,6 +267,7 @@ while true; do
             if [ "$fallback_timer" -ge "$cur_failback_interval" ]; then
                 log_msg "On fallback ($cur_loc), checking primary..."
                 if connect_best; then
+                    [ ! -f "$FLAG_FILE" ] && { fallback_timer=0; continue; }
                     new_loc="$(get_current_loc)"
                     if is_preferred_loc "$new_loc"; then
                         cur_failback_interval="$FAILBACK_INTERVAL"
