@@ -3,6 +3,11 @@
 VPN_CLI="/opt/adguardvpn_cli/adguardvpn-cli"
 [ ! -x "$VPN_CLI" ] && VPN_CLI="$(command -v adguardvpn-cli)"
 
+# RouterOS при настройке часов manual прокидывает TZ=manual, что ломает MSK в Alpine/musl
+if [ -z "$TZ" ] || [ "$TZ" = "manual" ]; then
+    export TZ="Europe/Moscow"
+fi
+
 configure_vpn_routing() {
     vpn_priority=30801
     main_priority=$(ip rule show | grep "lookup main" | head -1 | awk '{print $1}' | tr -d ':')
@@ -25,12 +30,22 @@ configure_vpn_routing
 if [ ! -f /root/.vpn-initialized ]; then
     $VPN_CLI config set-change-system-dns off
     $VPN_CLI config set-tun-routing-mode auto
-    $VPN_CLI config set-crash-reporting on
+    $VPN_CLI config set-crash-reporting off
     touch /root/.vpn-initialized
 fi
 
 # Удаляем возможный старый PID-файл, оставшийся на диске после рестарта контейнера
 rm -f /var/run/agvpn-manager.pid 2>/dev/null
 /usr/local/bin/agvpn-manager.sh >/dev/null 2>&1 &
+MGR_PID=$!
 
-tail -f /dev/null
+cleanup() {
+    kill "$MGR_PID" 2>/dev/null || true
+    wait "$MGR_PID" 2>/dev/null || true
+    exit 0
+}
+trap cleanup INT TERM
+
+while kill -0 "$MGR_PID" 2>/dev/null; do
+    wait "$MGR_PID" 2>/dev/null || true
+done
